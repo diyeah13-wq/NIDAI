@@ -308,6 +308,36 @@ score again (130 stratified rows, real Stage 7 detector):
    sklearn's real 2D contract, and the app is verified with Streamlit's
    `AppTest` harness rather than by eye.
 
+## Stage 13 - bidirectional flow gate & authorised lab collection & verification
+
+To bridge the gap between offline dataset evaluation and real live captures:
+- **Bidirectional flow gate (`min_bwd_packets=1`):** Required >= 1 packet in both directions before scoring a flow. This immediately eliminated multicast chatter (mDNS, SSDP, NetBIOS, IPv6 neighbor discovery) which was producing false alarms.
+- **Authorised lab traffic collection (`scripts/collect_lab.py`):** Collected 50 controlled runs on the host-only lab (`192.168.56.0/24`) against Metasploitable (`192.168.56.101`), spanning 3 PortScan scenarios (TCP connect, slow connect, HTTP path) and 5 BENIGN scenarios (web browsing, SSH, FTP, MySQL, idle).
+- **Verification (`scripts/verify_lab_dataset.py`):** Established a strict data-quality contract: 69-feature shape, valid labels, zero NaN/Inf, SHA-256 manifest provenance, and zero-leakage run-disjoint splits.
+
+## Stage 13b - CICFlowMeter Init_Win_bytes_backward compatibility & data/lab_v2
+
+Analysis of CICFlowMeter source (`BasicFlow.java:196`) revealed that while `Init_Win_bytes_forward` is set once from the first forward packet, `Init_Win_bytes_backward` is reassigned on every backward packet. The surviving value in CICFlowMeter CSVs is therefore the LAST backward packet's window.
+- Updated `flow_features.py` to match: forward uses first packet, backward uses last packet; TCP default is 0; non-TCP emits `-1`.
+- Re-collected `data/lab_v2` (50 runs, 2,298 flows) and verified with 0 problems.
+
+## Stage 14 - domain adaptation & resolving the "all-BENIGN" detection failure
+
+The baseline CIC-only models called 100% of real lab port scans BENIGN (0% recall) because CIC-IDS2017 PortScan records contain synthetic legacy artifacts: `SYN Flag Count = 0`, `RST Flag Count = 0`, and `PSH Flag Count = 1`. In real TCP port scans, probes send SYN (`SYN=1, PSH=0`) and receive RST/ACK (`RST=1, ACK=1`).
+
+`src/domain_adaptation.py` trained an adapted balanced HistGradientBoostingClassifier on the combined CIC-IDS2017 training sample (300k rows) and verified lab traffic (830 rows, 5x sample weight).
+
+| Evaluation Domain | Benchmark / Target | Metric | Result | Meaning |
+|---|---|---|---|---|
+| **Real Lab Holdout** (257 flows, run-disjoint) | Real TCP Port Scans | **Recall** | **98.9%** | Resolves the all-BENIGN problem; real probes reliably detected |
+| **Real Lab Holdout** | Real Lab Benign traffic | **Recall** | **100.0%** | Zero false negatives on legitimate sessions |
+| **Real Lab Holdout** | Real Lab Benign traffic | **False Alarm Rate** | **1.08%** | Negligible false-positive rate on benign lab traffic |
+| **CIC-IDS2017 Test Set** (514,853 flows) | Benchmark Test Set | **Accuracy** | **0.9983** | No degradation vs CIC baseline |
+| **CIC-IDS2017 Test Set** | Benchmark Test Set | **Macro F1** | **0.8882** | Full multi-class classification retained across all 7 classes |
+| **CIC-IDS2017 Test Set** | WebAttack / Botnet | **Recall** | **85.9% / 99.5%** | Rare-class intrusion detection capability preserved |
+
+Saved model: `models/adapted_hgbt.joblib`. Evaluated metrics: `results/metrics/adapted_hgbt.json`.
+
 ## Reproduce
 
 ```

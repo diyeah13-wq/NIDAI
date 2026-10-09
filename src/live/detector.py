@@ -33,11 +33,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 
-from src.config import (FEATURE_ORDER, CLASS_ORDER, SEVERITY, PROCESSED_TEST)
+from src.config import (FEATURE_ORDER, CLASS_ORDER, SEVERITY, PROCESSED_TEST, MODELS_DIR)
 from src.live.capture import packet_to_event
 from src.live.flow_features import FlowTable, Flow
 
-DETECTOR_KEY = "HGB (balanced) - recommended"
+DETECTOR_KEY = ("HGB (domain-adapted) - recommended"
+                if os.path.exists(os.path.join(MODELS_DIR, "adapted_hgbt.joblib"))
+                else "HGB (balanced) - recommended")
 FLOW_TIMEOUT_S = 15.0
 
 
@@ -60,11 +62,16 @@ class LiveDetector:
 
     def __init__(self, scorer, flow_timeout_s=FLOW_TIMEOUT_S,
                  capture=packet_to_event, min_bwd_packets=1):
+        import threading
         self.scorer = scorer
         self.table = FlowTable(flow_timeout_s, min_bwd_packets=min_bwd_packets)
         self.capture = capture
         self.n_flushed = 0
         self.n_packets = 0
+        # The sniffer callback and the idle-flush heartbeat run on different
+        # threads and both mutate the FlowTable; serialise them so a live
+        # capture can never raise "dictionary changed size during iteration".
+        self._lock = threading.RLock()
 
     @property
     def n_dropped_unscoreable(self):
@@ -80,13 +87,16 @@ class LiveDetector:
             {CLASS_ORDER[c]: float(v) for c, v in enumerate(proba)}
 
     def _create_alert(self, key, feats, explain=False):
+        import time as _time
         self.n_flushed += 1
         vec = _vector(feats)
         cls, severity, conf, proba = self.score_vector(vec)
         alert = {
             "num": self.n_flushed,
             "key": key,
-            "src": key[0], "dst": key[1], "dport": key[3], "proto": key[4],
+            "timestamp": _time.time(),
+            "src": key[0], "dst": key[1], "sport": key[2],
+            "dport": key[3], "proto": key[4],
             "features": {n: float(v) for n, v in feats.items()},
             "predicted_class": cls,
             "severity": severity,
@@ -104,22 +114,25 @@ class LiveDetector:
         if now is None:
             import time
             now = time.time()
-        return [self._create_alert(key, feats, explain=explain)
-                for key, feats in self.table.flush_expired_keyed(now)]
+        with self._lock:
+            return [self._create_alert(key, feats, explain=explain)
+                    for key, feats in self.table.flush_expired_keyed(now)]
 
     def flush_all(self, explain=False):
         """Force flush all remaining flows (e.g. on shutdown/stop)."""
-        return [self._create_alert(key, feats, explain=explain)
-                for key, feats in self.table.flush_all_keyed()]
+        with self._lock:
+            return [self._create_alert(key, feats, explain=explain)
+                    for key, feats in self.table.flush_all_keyed()]
 
     def ingest(self, raw, ts=None, explain=False):
         """Feed one raw frame; return alerts for flows that just expired."""
-        ev = self.capture(raw, ts)
-        if ev is None:
-            return []
-        self.n_packets += 1
-        self.table.add(ev)
-        return self.flush_expired(now=ev.ts, explain=explain)
+        with self._lock:
+            ev = self.capture(raw, ts)
+            if ev is None:
+                return []
+            self.n_packets += 1
+            self.table.add(ev)
+            return self.flush_expired(now=ev.ts, explain=explain)
 
     def replay(self, pcap_path, explain=False, emit=None):
         """Stream a pcap offline (same parse path as live sniffing)."""

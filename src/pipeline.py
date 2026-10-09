@@ -25,11 +25,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (MODELS_DIR, FEATURE_GROUPS, FEATURE_ORDER, CLASS_ORDER)
 from fusion_model import GROUP_KEYS, SHORT_NAMES
 
-DETECTORS = {
+ADAPTED_HGBT_PATH = os.path.join(MODELS_DIR, "adapted_hgbt.joblib")
+
+DETECTORS = {}
+if os.path.exists(ADAPTED_HGBT_PATH):
+    DETECTORS["HGB (domain-adapted) - recommended"] = ADAPTED_HGBT_PATH
+DETECTORS.update({
     "HGB (balanced) - recommended": os.path.join(MODELS_DIR, "rare_hgbt.joblib"),
     "Random Forest (all 69)": os.path.join(MODELS_DIR, "random_forest.joblib"),
     "Random Forest (oversampled)": os.path.join(MODELS_DIR, "rare_amp_rf.joblib"),
-}
+})
 
 GROUP_MODELS_PATH = os.path.join(MODELS_DIR, "fusion", "group_models.joblib")
 
